@@ -5,7 +5,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import type { Listing, ListingData } from "@/lib/cms/validation";
 import { MAX_LISTING_PHOTOS } from "@/lib/cms/limits";
-import { compressPhoto, validateSourcePhoto } from "@/lib/cms/compress-photo";
+import { compressPhoto } from "@/lib/cms/compress-photo";
 import styles from "@/app/admin/admin.module.css";
 import ConfirmDelete from "./ConfirmDelete";
 
@@ -13,9 +13,12 @@ export default function ListingEditor({ initial }: { initial?: Listing }) {
   const router = useRouter();
   const [saved, setSaved] = useState(initial);
   const [photos, setPhotos] = useState(initial?.photos ?? []);
+  const [draggingPhoto, setDraggingPhoto] = useState<string | null>(null);
+  const [dropTarget, setDropTarget] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [uploadStep, setUploadStep] = useState("");
+  const [uploadErrors, setUploadErrors] = useState<string[]>([]);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [dirty, setDirty] = useState(false);
@@ -31,25 +34,55 @@ export default function ListingEditor({ initial }: { initial?: Listing }) {
     window.addEventListener("beforeunload", warn); document.addEventListener("click", navigate, true);
     return () => { window.removeEventListener("beforeunload", warn); document.removeEventListener("click", navigate, true); };
   }, [dirty]);
-  async function upload(files: FileList | null) {
-    if (!files?.length) return;
-    setError(""); setMessage("");
-    if (photos.length + files.length > MAX_LISTING_PHOTOS) { setError(`Use up to ${MAX_LISTING_PHOTOS} photos per listing.`); return; }
+  function movePhoto(from: number, to: number) {
+    if (busy || uploading || from === to || from < 0 || to < 0 || to >= photos.length) return;
+    const reordered = [...photos];
+    const [photo] = reordered.splice(from, 1);
+    reordered.splice(to, 0, photo);
+    setPhotos(reordered);
+    setDirty(true);
+    setMessage("");
+  }
+  async function upload(files: File[]) {
+    if (!files.length) return;
+    setError(""); setMessage(""); setUploadErrors([]);
+    if (photos.length + files.length > MAX_LISTING_PHOTOS) {
+      setUploadErrors([`Use up to ${MAX_LISTING_PHOTOS} photos per listing. You can add ${MAX_LISTING_PHOTOS - photos.length} more.`]);
+      return;
+    }
     setUploading(true);
+    const failures: string[] = [];
+    let index = 0;
     try {
-      // Validate the whole selection before uploading any of it.
-      Array.from(files).forEach(validateSourcePhoto);
-      for (const file of Array.from(files)) {
-        setUploadStep("Compressing photo…");
-        const optimized = await compressPhoto(file);
-        setUploadStep("Uploading optimized photo…");
+      for (const file of files) {
+        index++;
+        setUploadStep(`Preparing photo ${index} of ${files.length}…`);
+        let optimized: File;
+        try {
+          optimized = await compressPhoto(file);
+        } catch (reason) {
+          failures.push(reason instanceof Error ? reason.message : `Could not prepare ${file.name}.`);
+          continue;
+        }
+        setUploadStep(`Uploading photo ${index} of ${files.length}…`);
         const form = new FormData(); form.set("photo", optimized);
         const response = await fetch("/api/admin/photos", { method: "POST", body: form });
-        const result = await response.json(); if (!response.ok) throw new Error(result.error ?? "Upload failed.");
+        const result = await response.json().catch(() => null);
+        if (response.status === 400 || response.status === 413) {
+          failures.push(`${file.name}: ${result?.error ?? "This photo could not be uploaded."}`);
+          continue;
+        }
+        if (!response.ok || !result?.id) throw new Error(result?.error ?? "Upload failed. Try again.");
         setPhotos(previous => [...previous, result.id]); setDirty(true);
       }
-    } catch (reason) { setError(reason instanceof Error ? reason.message : "Upload failed. Try again."); }
-    finally { setUploading(false); setUploadStep(""); }
+    } catch (reason) {
+      const remaining = files.length - index + 1;
+      failures.push(`Upload stopped at ${files[index - 1].name}. ${remaining} ${remaining === 1 ? "photo remains" : "photos remain"} in this batch. ${reason instanceof Error ? reason.message : "Try again."}`);
+    } finally {
+      setUploadErrors(failures);
+      setUploading(false);
+      setUploadStep("");
+    }
   }
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); setBusy(true); setError(""); setMessage("");
@@ -94,8 +127,49 @@ export default function ListingEditor({ initial }: { initial?: Listing }) {
         <div className={styles.grid}>{field("lotSize", "Lot size (sq ft)", "number", { required: false, min: 0.01, max: 1000000000, step: "any" })}{(["pool", "spa"] as const).map(name => <label key={name}>{name === "pool" ? "Pool" : "Spa"}<select name={name} aria-label={name === "pool" ? "Pool" : "Spa"} defaultValue={initial?.[name] == null ? "" : initial[name] ? "yes" : "no"}><option value="">Not specified</option><option value="yes">Yes</option><option value="no">No</option></select></label>)}</div>
         <label>Description<textarea name="description" required minLength={10} maxLength={8000} rows={7} defaultValue={initial?.description} /></label>
       </fieldset>
-      <section className={styles.panel} aria-labelledby="photos-heading"><h2 id="photos-heading">Property photos</h2><p>Up to {MAX_LISTING_PHOTOS} JPG, PNG, or WebP photos, up to 20 MB each. Photos are automatically compressed; only optimized images are stored. The first photo is the cover.</p><label className={styles.upload}>Add photos<input type="file" accept="image/jpeg,image/png,image/webp" multiple disabled={busy || uploading || photos.length >= MAX_LISTING_PHOTOS} onChange={event => { void upload(event.target.files); event.target.value = ""; }} /></label>
-        <div className={styles.photos}>{photos.map((id, index) => <div key={id}><Image unoptimized src={`/api/photos/${id}`} alt={`Listing photo ${index + 1}`} width={240} height={170} /><div><button type="button" disabled={busy || uploading || index === 0} onClick={() => { setPhotos([id, ...photos.filter(photo => photo !== id)]); setDirty(true); }}>{index === 0 ? "Cover photo" : "Make cover"}</button><button type="button" disabled={busy || uploading} aria-label={`Remove photo ${index + 1}`} onClick={() => { setPhotos(photos.filter(photo => photo !== id)); setDirty(true); }}>Remove</button></div></div>)}</div><p role="status">{uploading ? `${uploadStep} ${photos.length}/${MAX_LISTING_PHOTOS}` : `${photos.length}/${MAX_LISTING_PHOTOS} photos`}</p>
+      <section className={styles.panel} aria-labelledby="photos-heading">
+        <h2 id="photos-heading">Property photos</h2>
+        <p>Add up to {MAX_LISTING_PHOTOS} JPG, PNG, or WebP photos, up to 20 MB each. The first photo is the cover. Drag photos or use the arrows to change their order, then save the listing.</p>
+        <label className={styles.upload}>Add photos<input type="file" accept="image/jpeg,image/png,image/webp" multiple disabled={busy || uploading || photos.length >= MAX_LISTING_PHOTOS} onChange={event => { void upload(Array.from(event.target.files ?? [])); event.target.value = ""; }} /></label>
+        <p role="status">{uploading ? uploadStep : `${photos.length}/${MAX_LISTING_PHOTOS} photos`}</p>
+        {uploadErrors.length > 0 && <div role="alert" className={styles.error}>
+          {uploadErrors.map((reason, index) => <p key={index}>{reason}</p>)}
+        </div>}
+        <div className={styles.photos}>{photos.map((id, index) => (
+          <div key={id} className={styles.photoTile} data-drop-target={dropTarget === id || undefined}
+            onDragOver={event => {
+              if (!draggingPhoto || draggingPhoto === id) return;
+              event.preventDefault();
+              event.dataTransfer.dropEffect = "move";
+              setDropTarget(id);
+            }}
+            onDragLeave={event => {
+              if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setDropTarget(null);
+            }}
+            onDrop={event => {
+              if (!draggingPhoto) return;
+              event.preventDefault();
+              movePhoto(photos.indexOf(draggingPhoto), index);
+              setDraggingPhoto(null);
+              setDropTarget(null);
+            }}>
+            <Image unoptimized src={`/api/photos/${id}`} alt={`Listing photo ${index + 1}`} width={240} height={170}
+              draggable={!busy && !uploading && photos.length > 1}
+              onDragStart={event => {
+                event.dataTransfer.effectAllowed = "move";
+                event.dataTransfer.setData("text/plain", id);
+                setDraggingPhoto(id);
+              }}
+              onDragEnd={() => { setDraggingPhoto(null); setDropTarget(null); }} />
+            <span className={styles.photoNumber}>{index + 1}</span>
+            <div>
+              <button type="button" disabled={busy || uploading || index === 0} aria-label={`Move photo ${index + 1} earlier`} onClick={() => movePhoto(index, index - 1)}>←</button>
+              <button type="button" disabled={busy || uploading || index === photos.length - 1} aria-label={`Move photo ${index + 1} later`} onClick={() => movePhoto(index, index + 1)}>→</button>
+              <button type="button" disabled={busy || uploading || index === 0} onClick={() => movePhoto(index, 0)}>{index === 0 ? "Cover photo" : "Make cover"}</button>
+              <button type="button" disabled={busy || uploading} aria-label={`Remove photo ${index + 1}`} onClick={() => { setPhotos(photos.filter(photo => photo !== id)); setDirty(true); }}>Remove</button>
+            </div>
+          </div>
+        ))}</div>
       </section>
       </div><aside className={styles.editorAside}>
       <fieldset className={styles.publish} disabled={busy || uploading}><legend>Visibility</legend><label>Publication status<select name="status" defaultValue={initial?.status ?? "draft"}><option value="draft">Draft — private</option><option value="published">Published — visible on website</option></select></label><label className={styles.check}><input type="checkbox" name="featured" defaultChecked={initial?.featured} />Feature this listing first</label><p className={styles.hint}>Switch a published listing to Draft to remove it from the public website.</p></fieldset>

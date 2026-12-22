@@ -38,6 +38,7 @@
 .pick svg { width: 14px; height: 14px; }
 .photoControls { position: absolute; inset: auto 16px 16px; display: flex; justify-content: center; align-items: center; gap: 12px; }
 .photoCount { min-width: 58px; padding: 8px 12px; border-radius: 24px; background: var(--preview-ink); color: var(--preview-surface); font-size: .75rem; font-weight: 650; font-variant-numeric: tabular-nums; text-align: center; }
+.viewGallery { margin-left: 8px; text-decoration: underline; text-underline-offset: 2px; }
 .content { min-width: 0; padding: 28px 24px 16px; }
 .priceRow { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 14px; }
 .price { font: 750 2rem/1.1 var(--font-display); letter-spacing: -.04em; font-variant-numeric: tabular-nums; }

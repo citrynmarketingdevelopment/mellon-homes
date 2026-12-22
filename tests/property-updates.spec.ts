@@ -4,7 +4,7 @@ import { database } from "../src/lib/cms/db";
 import { defaultProjects } from "../src/lib/cms/development-data";
 import { listingSchema } from "../src/lib/cms/validation";
 import sharp from "sharp";
-import { MAX_SOURCE_PHOTO_BYTES, MAX_UPLOAD_PHOTO_BYTES, MAX_PHOTO_EDGE } from "../src/lib/cms/limits";
+import { MAX_LISTING_PHOTOS, MAX_SOURCE_PHOTO_BYTES, MAX_UPLOAD_PHOTO_BYTES, MAX_PHOTO_EDGE } from "../src/lib/cms/limits";
 
 const origin = "http://127.0.0.1:3012";
 const headers = { Origin: origin };
@@ -48,38 +48,61 @@ test("address titles and optional property details preserve older listings", asy
   await expect(page.getByRole("link", { name: "Schedule a Showing" })).toHaveCount(0);
 });
 
-test("a listing accepts 50 uploaded photos and rejects a 51st", async ({ page, request }) => {
+test("an existing 50-photo listing can publish 100 photos in a new order", async ({ page, request }) => {
   await login(page);
-  await page.goto("/admin/listings/new");
   const buffer = await sharp({ create: { width: 16, height: 16, channels: 3, background: "#073f35" } }).png().toBuffer();
   const files = Array.from({ length: 50 }, (_, index) => ({ name: `photo-${index + 1}.png`, mimeType: "image/png", buffer }));
-  const ids: string[] = [];
-  let createdId: string | undefined;
+  const originalIds = Array.from({ length: 50 }, () => randomUUID());
+  const uploadedIds: string[] = [];
+  const createdId = randomUUID();
+  const address = "100 Photo Test Lane";
   page.on("response", async response => {
-    if (response.url().endsWith("/api/admin/photos") && response.status() === 201) ids.push((await response.json()).id);
+    if (response.url().endsWith("/api/admin/photos") && response.status() === 201) uploadedIds.push((await response.json()).id);
   });
   try {
+    await database().query("INSERT INTO mellon_photos (id, bytes, uploaded_by) SELECT unnest($1::uuid[]), $2, 'previous-admin'", [originalIds, await sharp(buffer).webp().toBuffer()]);
+    const data = { ...listing, address, status: "draft", photos: originalIds };
+    await database().query("INSERT INTO mellon_listings (id, data) VALUES ($1,$2)", [createdId, JSON.stringify(data)]);
+    await page.goto(`/admin/listings/${createdId}`);
+    const uploadAlert = page.getByRole("region", { name: "Property photos" }).getByRole("alert");
     await page.getByLabel("Add photos").setInputFiles([...files, files[0]]);
-    await expect(page.getByRole("alert").filter({ hasText: "Use up to 50 photos per listing." })).toBeVisible();
-    await expect(page.getByAltText("Listing photo 1", { exact: true })).toHaveCount(0);
-    await page.getByLabel("Add photos").setInputFiles(files);
-    await expect(page.getByRole("status")).toHaveText("50/50 photos", { timeout: 45000 });
-    await expect(page.getByAltText("Listing photo 50", { exact: true })).toBeVisible();
+    await expect(uploadAlert).toContainText("Use up to 100 photos per listing.");
+    const broken = { name: "broken.jpg", mimeType: "image/jpeg", buffer: Buffer.from("unreadable") };
+    await page.getByLabel("Add photos").setInputFiles([...files.slice(0, 4), broken, files[4]]);
+    await expect(page.getByRole("status")).toHaveText("55/100 photos");
+    await expect(uploadAlert).toContainText("broken.jpg");
+    await page.getByLabel("Add photos").setInputFiles(files.slice(5));
+    await expect(page.getByRole("status")).toHaveText("100/100 photos", { timeout: 45000 });
     await expect(page.getByLabel("Add photos")).toBeDisabled();
-    expect(ids).toHaveLength(50);
-    const data = { ...listing, address: "50 Photo Test Lane", photos: ids };
-    const saved = await page.request.post("/api/admin/listings", { headers, data });
-    expect(saved.status()).toBe(201);
-    createdId = (await saved.json()).id;
-    expect((await database().query("SELECT data FROM mellon_listings WHERE id=$1", [createdId])).rows[0].data.photos).toEqual(ids);
-    const overflow = await page.request.post("/api/admin/listings", { headers, data: { ...data, photos: [...ids, randomUUID()] } });
+    expect(uploadedIds).toHaveLength(50);
+    const editorPhoto = (n: number) => page.getByAltText(`Listing photo ${n}`, { exact: true });
+    await editorPhoto(4).dragTo(editorPhoto(2));
+    await expect(editorPhoto(2)).toHaveAttribute("src", `/api/photos/${originalIds[3]}`);
+    await page.getByRole("button", { name: "Move photo 2 earlier", exact: true }).press("Enter");
+    const ordered = [originalIds[3], ...originalIds.filter(id => id !== originalIds[3]), ...uploadedIds];
+    await page.getByLabel("Publication status").selectOption("published");
+    await page.getByRole("button", { name: "Save listing" }).click();
+    await expect(page.getByRole("status").filter({ hasText: "Published." })).toBeVisible();
+    expect((await database().query("SELECT data FROM mellon_listings WHERE id=$1", [createdId])).rows[0].data.photos).toEqual(ordered);
+    await page.reload();
+    await expect(editorPhoto(1)).toHaveAttribute("src", `/api/photos/${ordered[0]}`);
+    const overflow = await page.request.post("/api/admin/listings", { headers, data: { ...data, photos: [...ordered, randomUUID()] } });
     expect(overflow.status()).toBe(400);
-    await page.goto(`/listings/${createdId}`);
-    await expect(page.getByAltText("50 Photo Test Lane, photo 50", { exact: true })).toBeVisible();
-    expect((await request.get(`/api/photos/${ids[49]}`)).status()).toBe(200);
+    await page.goto("/listings");
+    await page.getByRole("heading", { name: address }).click();
+    const preview = page.getByRole("dialog", { name: address });
+    await expect(preview.getByRole("img")).toHaveAttribute("src", `/api/photos/${ordered[0]}`);
+    await preview.getByRole("button", { name: "Previous property photo" }).click();
+    await expect(preview.getByRole("img")).toHaveAttribute("src", `/api/photos/${ordered[99]}`);
+    await preview.getByRole("link", { name: "View all 100 property photos" }).click();
+    await expect(page).toHaveURL(new RegExp(`/listings/${createdId}#photos$`));
+    const gallery = page.getByRole("region", { name: "Property photos" });
+    await expect(gallery).toBeInViewport();
+    expect(await gallery.getByRole("img").evaluateAll(images => images.map(img => img.getAttribute("src")))).toEqual(ordered.map(id => `/api/photos/${id}`));
+    expect((await request.get(`/api/photos/${ordered[99]}`)).status()).toBe(200);
   } finally {
-    if (createdId) await database().query("DELETE FROM mellon_listings WHERE id=$1", [createdId]);
-    await database().query("DELETE FROM mellon_photos WHERE id=ANY($1::uuid[])", [ids]);
+    await database().query("DELETE FROM mellon_listings WHERE id=$1", [createdId]);
+    await database().query("DELETE FROM mellon_photos WHERE id=ANY($1::uuid[])", [[...originalIds, ...uploadedIds]]);
   }
 });
 
@@ -114,10 +137,10 @@ test("20 MB originals are compressed before upload and only optimized, correctly
     await expect(page.getByRole("alert").filter({ hasText: "could not be read" })).toBeVisible();
     expect(uploads).toHaveLength(0);
     await page.getByLabel("Add photos").setInputFiles({ name: "large-property.png", mimeType: "image/png", buffer: original });
-    await expect(page.getByRole("status")).toHaveText("1/50 photos", { timeout: 45000 });
+    await expect(page.getByRole("status")).toHaveText(`1/${MAX_LISTING_PHOTOS} photos`, { timeout: 45000 });
     const portrait = await sharp({ create: { width: 120, height: 80, channels: 3, background: "#f6b8cc" } }).jpeg().withMetadata({ orientation: 6 }).toBuffer();
     await page.getByLabel("Add photos").setInputFiles({ name: "portrait.jpg", mimeType: "image/jpeg", buffer: portrait });
-    await expect(page.getByRole("status")).toHaveText("2/50 photos");
+    await expect(page.getByRole("status")).toHaveText(`2/${MAX_LISTING_PHOTOS} photos`);
     expect(uploads).toHaveLength(2);
     expect(uploads[0].size).toBeLessThanOrEqual(MAX_UPLOAD_PHOTO_BYTES);
     expect(uploads[0].type).toBe("image/webp");

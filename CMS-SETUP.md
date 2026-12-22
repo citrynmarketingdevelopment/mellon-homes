@@ -26,8 +26,8 @@ The workspace has separate **Overview**, **Listings**, **New listing**, **Home v
 - The public homepage shows Mellon's published properties with availability filters and price sorting. Its former address-search control now links to the home-value form. `/listings` can search only Mellon's own published collection. There is no MLS integration. Mobile cards use a compact layout; an empty collection shows a contact prompt without example properties.
 
 - New listing: enter the address, price, bedrooms, bathrooms, area, type, description, and availability.
-- Upload up to 12 JPG, PNG, or WebP photos, each below 2 MB. Images are validated, orientation-corrected, resized to at most 1600 pixels wide, and stored as WebP without original metadata.
-- Use **Make cover** to choose the first photo. Removing a photo takes it off the listing when saved.
+- Add up to 100 JPG, PNG, or WebP photos per listing, up to 20 MB per original. The editor compresses each file before upload. Check the photo count and any upload errors before saving.
+- Drag a photo onto the position you want, use the arrow buttons to move it one place, or choose **Make cover** to move it first. **Save listing** applies the order and removals. Visitors can browse every saved photo on a published listing.
 - Save as **Draft** to keep it private. **Published** requires a photo and immediately places the listing on the public site, without a rebuild.
 - **Featured** listings appear first. The homepage initially displays six properties, with a **Show more homes** button. The listing index and dashboard support up to 200 entries in this simple CMS.
 - Set a published listing back to **Draft** to remove its detail page and photo access from the public site. Set availability to **Pending** or **Sold** if it should stay visible with that label.

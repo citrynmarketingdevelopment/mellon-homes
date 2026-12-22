@@ -106,7 +106,10 @@ export default function ListingPreview({ listing, onClose }: { listing: PublicLi
             <div className={styles.badges}><span>{listing.availability}</span>{listing.featured && <span className={styles.pick}><StarIcon weight="fill" aria-hidden="true" />Mellon pick</span>}</div>
             <div className={styles.photoControls}>
               {listing.photos.length > 1 && <button type="button" className={styles.iconButton} aria-label="Previous property photo" onClick={() => changePhoto(-1)}><CaretLeftIcon aria-hidden="true" /></button>}
-              <span className={styles.photoCount} aria-live="polite" aria-atomic="true">{photo + 1} / {listing.photos.length}<span className={styles.srOnly}> photos</span></span>
+              <Link className={styles.photoCount} href={`/listings/${listing.id}#photos`} aria-label={`View all ${listing.photos.length} property photos`}>
+                <span aria-live="polite" aria-atomic="true">{photo + 1} / {listing.photos.length}</span>
+                <span className={styles.viewGallery}>View all</span>
+              </Link>
               {listing.photos.length > 1 && <button type="button" className={styles.iconButton} aria-label="Next property photo" onClick={() => changePhoto(1)}><CaretRightIcon aria-hidden="true" /></button>}
             </div>
           </div>
